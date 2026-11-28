@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Scan QR Asset</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:#0B1310;color:#F3F4F1;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column}
+  header{padding:14px 18px;font-size:13px;letter-spacing:.06em;color:#A9B8B1}
+  header b{display:block;font-size:19px;letter-spacing:0;color:#F3F4F1;margin-top:2px}
+  main{flex:1;display:flex;flex-direction:column;gap:14px;padding:0 16px 20px;max-width:520px;width:100%;margin:0 auto}
+  #reader{width:100%;border-radius:14px;overflow:hidden;background:#000;min-height:300px}
+  #reader video{object-fit:cover}
+  #msg{font-size:14px;color:#C9D4CF;min-height:40px}
+  .btns{display:flex;gap:10px}
+  button,a.btn{flex:1;height:50px;border-radius:10px;border:1px solid #4A5650;background:transparent;color:#F3F4F1;font-size:15px;font-weight:600;display:flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer;font-family:inherit}
+  button.main{background:#5FD3B8;color:#0A1A15;border:0}
+  .ok{color:#5FD3B8;font-weight:700;font-size:16px}
+</style>
+</head>
+<body>
+<header>PT ZINUS GLOBAL INDONESIA · PE-MAINTENANCE<b>Scan QR Asset</b></header>
+<main>
+  <div id="reader"></div>
+  <div id="msg">Mengaktifkan kamera…</div>
+  <div class="btns">
+    <button type="button" id="btnBack">Kembali</button>
+    <button type="button" class="main" id="btnSwitch">Ganti kamera</button>
+  </div>
+</main>
+<script>
+/* Halaman scanner terpisah (di luar frame Apps Script) agar kamera live diizinkan browser.
+ * Hasil scan dikirim kembali ke form:
+ *   1) postMessage ke tab form (window.opener) lalu tab ini ditutup, atau
+ *   2) bila tidak ada opener: redirect ke URL web app ?code=...&area=...
+ * Halaman ini TIDAK membaca / menyimpan data apa pun.                               */
+const P = new URLSearchParams(location.search);
+const RET = P.get('ret') || '';
+const AREA = P.get('area') || '';
+const RET_OK = /^https:\/\/script\.google\.com\/(a\/[^/]+\/)?macros\/s\/[\w-]+\/(exec|dev)$/.test(RET);
+const msg = t => { document.getElementById('msg').innerHTML = t; };
+let qr, cams = [], camIdx = -1, done = false;
+
+function back() {
+  if (window.opener) { window.close(); return; }
+  if (RET_OK) location.href = RET + (AREA ? '?area=' + encodeURIComponent(AREA) : '');
+  else history.back();
+}
+document.getElementById('btnBack').onclick = back;
+
+function send(code) {
+  if (done) return; done = true;
+  try { navigator.vibrate && navigator.vibrate(120); } catch (e) {}
+  msg('<span class="ok">QR terbaca: ' + code.replace(/[<>&"]/g, '') + '</span>');
+  const finish = () => {
+    if (window.opener) {
+      try { window.opener.postMessage({ type: 'inv-qr', code: code }, '*'); } catch (e) {}
+      setTimeout(() => window.close(), 300);
+      setTimeout(() => { if (RET_OK) location.href = RET + '?code=' + encodeURIComponent(code) + '&area=' + encodeURIComponent(AREA); }, 1200);
+    } else if (RET_OK) {
+      location.href = RET + '?code=' + encodeURIComponent(code) + '&area=' + encodeURIComponent(AREA);
+    } else {
+      msg('<span class="ok">QR: ' + code.replace(/[<>&"]/g, '') + '</span><br>Salin kode ini ke kolom pencarian form.');
+    }
+  };
+  (qr && qr.isScanning ? qr.stop() : Promise.resolve()).then(finish, finish);
+}
+
+function start(cfgCam) {
+  qr = qr || new Html5Qrcode('reader');
+  return qr.start(cfgCam, { fps: 12, qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.7); return { width: s, height: s }; }, aspectRatio: 1 },
+    txt => send(String(txt).trim()), () => {})
+    .then(() => msg('Arahkan kamera ke QR code pada tag asset…'));
+}
+
+function camError(e) {
+  const n = String((e && (e.name || e)) || '');
+  if (/NotAllowed|Permission/i.test(n)) msg('Izin kamera ditolak. Ketuk ikon di kiri alamat web → Izin → Kamera → Izinkan, lalu muat ulang halaman ini.');
+  else if (/NotFound/i.test(n)) msg('Kamera tidak ditemukan di perangkat ini.');
+  else if (/NotReadable/i.test(n)) msg('Kamera sedang dipakai aplikasi lain. Tutup aplikasi tersebut lalu muat ulang.');
+  else msg('Kamera tidak bisa dibuka: ' + n.replace(/[<>&"]/g, ''));
+}
+
+if (typeof Html5Qrcode === 'undefined') msg('Library scanner gagal dimuat. Periksa koneksi internet lalu muat ulang.');
+else {
+  start({ facingMode: 'environment' }).catch(camError);
+  Html5Qrcode.getCameras().then(c => { cams = c || []; }).catch(() => {});
+}
+
+document.getElementById('btnSwitch').onclick = () => {
+  if (!cams.length) return;
+  camIdx = (camIdx + 1) % cams.length;
+  (qr.isScanning ? qr.stop() : Promise.resolve()).then(() => start({ deviceId: { exact: cams[camIdx].id } })).catch(camError);
+};
+</script>
+</body>
+</html>
