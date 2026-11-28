@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Scan QR Asset</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
 <link rel="preconnect" href="https://unpkg.com">
 <style>
   *{box-sizing:border-box}
@@ -96,21 +97,30 @@ function start(cfgCam) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function stopIfRunning() { try { if (qr && qr.isScanning) await qr.stop(); } catch (e) {} }
 
-/* Coba beberapa cara membuka kamera – mengatasi "kamera sedang dipakai" (NotReadableError)
- * yang sering muncul karena resolusi/kamera tertentu ditolak perangkat. */
+/* Buka kamera: langsung kamera belakang dulu (cepat). Daftar kamera HANYA diambil bila cara
+ * pertama gagal – di sebagian HP permintaan daftar kamera bisa menggantung sangat lama. */
+function withTimeout(p, ms, name) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej({ name: name || 'Timeout' }), ms))]);
+}
+async function tryStart(cfg) {
+  await stopIfRunning();
+  try { await withTimeout(start(cfg), 10000); }
+  catch (e) { await stopIfRunning(); throw e; }
+}
 async function startAuto() {
   done = false;
   msg('Mengaktifkan kamera…');
-  const tries = [{ facingMode: 'environment' }];
-  try { cams = await Html5Qrcode.getCameras(); } catch (e) { cams = cams || []; }
-  const back = cams.filter(c => /back|rear|belakang|environment/i.test(c.label));
-  back.concat(cams.filter(c => back.indexOf(c) < 0)).forEach(c => tries.push(c.id));
-  tries.push({ facingMode: 'user' });
   let last = null;
-  for (let i = 0; i < tries.length; i++) {
-    await stopIfRunning();
-    try { await start(tries[i]); camIdx = Math.max(0, cams.findIndex(c => c.id === tries[i])); return; }
-    catch (e) { last = e; if (/NotAllowed|Permission/i.test(String(e && (e.name || e)))) break; await sleep(400); }
+  try { await tryStart({ facingMode: 'environment' }); return; }
+  catch (e) { last = e; if (/NotAllowed|Permission/i.test(String(e && (e.name || e)))) { camError(e); return; } }
+  msg('Mencoba kamera lain…');
+  try { cams = await withTimeout(Html5Qrcode.getCameras(), 6000); } catch (e) { cams = []; }
+  const back = cams.filter(c => /back|rear|belakang|environment/i.test(c.label));
+  const order = back.concat(cams.filter(c => back.indexOf(c) < 0)).map(c => c.id);
+  order.push({ facingMode: 'user' });
+  for (let i = 0; i < order.length; i++) {
+    try { await tryStart(order[i]); camIdx = Math.max(0, cams.findIndex(c => c.id === order[i])); return; }
+    catch (e) { last = e; if (/NotAllowed|Permission/i.test(String(e && (e.name || e)))) break; await sleep(300); }
   }
   camError(last);
 }
@@ -125,6 +135,7 @@ document.getElementById('btnRetry').onclick = startAuto;
 
 function camError(e) {
   const n = String((e && (e.name || e)) || '');
+  if (/^Timeout$/.test(n)) { msg('Kamera tidak merespons. Tekan Coba lagi. Bila tetap gagal, tutup Chrome sepenuhnya lalu buka lagi.'); return; }
   if (/NotAllowed|Permission/i.test(n)) msg('Izin kamera ditolak. Ketuk ikon di kiri alamat web → Izin → Kamera → Izinkan, lalu muat ulang halaman ini.');
   else if (/NotFound/i.test(n)) msg('Kamera tidak ditemukan di perangkat ini.');
   else if (/NotReadable|TrackStart|Could not start/i.test(n)) msg('Kamera belum bisa dibuka (masih tertahan). Tutup tab scanner lain / aplikasi kamera, lalu tekan Coba lagi. Bila tetap gagal, tutup Chrome sepenuhnya lalu buka lagi.');
@@ -135,14 +146,24 @@ function camError(e) {
 
 const MODE = P.get('mode') === 'photo' ? 'photo' : 'qr';
 /* library QR hanya dimuat untuk mode scan QR – mode foto langsung buka kamera (lebih cepat) */
-function loadQrLib() {
+const QR_LIBS = [
+  'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js',
+  'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js'
+];
+function loadOne(src, ms) {
   return new Promise((res, rej) => {
-    if (typeof Html5Qrcode !== 'undefined') return res();
     const s = document.createElement('script');
-    s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
-    s.onload = res; s.onerror = rej;
+    const t = setTimeout(() => rej({ name: 'Timeout' }), ms);
+    s.src = src; s.onload = () => { clearTimeout(t); res(); }; s.onerror = () => { clearTimeout(t); rej({ name: 'LoadError' }); };
     document.head.appendChild(s);
   });
+}
+async function loadQrLib() {
+  for (const src of QR_LIBS) {
+    if (typeof Html5Qrcode !== 'undefined') return;
+    try { await loadOne(src, 8000); if (typeof Html5Qrcode !== 'undefined') return; } catch (e) {}
+  }
+  if (typeof Html5Qrcode === 'undefined') throw new Error('lib');
 }
 if (MODE === 'qr') {
   loadQrLib().then(startAuto, () => msg('Library scanner gagal dimuat. Periksa koneksi internet lalu muat ulang.'));
@@ -255,10 +276,13 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', stopPhoto);
 
-document.getElementById('btnSwitch').onclick = () => {
-  if (!cams.length) return;
+document.getElementById('btnSwitch').onclick = async () => {
+  if (typeof Html5Qrcode === 'undefined') return;
+  if (!cams.length) { try { cams = await withTimeout(Html5Qrcode.getCameras(), 6000); } catch (e) { cams = []; } }
+  if (!cams.length) { msg('Daftar kamera tidak tersedia di perangkat ini.'); return; }
   camIdx = (camIdx + 1) % cams.length;
-  (qr.isScanning ? qr.stop() : Promise.resolve()).then(() => start({ deviceId: { exact: cams[camIdx].id } })).catch(camError);
+  msg('Mengganti kamera…');
+  tryStart(cams[camIdx].id).catch(camError);
 };
 </script>
 </body>
