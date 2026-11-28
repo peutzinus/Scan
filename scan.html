@@ -13,6 +13,8 @@
   header b{display:block;font-size:19px;letter-spacing:0;color:#F3F4F1;margin-top:2px}
   main{flex:1;display:flex;flex-direction:column;gap:12px;padding:0 16px calc(24px + env(safe-area-inset-bottom));max-width:520px;width:100%;margin:0 auto}
   #photoBox{height:calc(100dvh - 380px);min-height:220px}
+  #reader.photo{height:calc(100dvh - 380px);min-height:240px}
+  #reader.photo video{width:100%!important;height:100%!important;object-fit:cover}
   .shot{flex:none;width:100%;height:58px;border-radius:12px;border:0;background:#5FD3B8;color:#0A1A15;font-size:17px;font-weight:700}
   #reader{width:100%;border-radius:14px;overflow:hidden;background:#000;min-height:300px}
   #reader video{object-fit:cover}
@@ -167,14 +169,23 @@ if (MODE === 'qr') {
   startTick('Memuat scanner');
   loadQrLib().then(() => { stopTick(); startAuto(); },
     () => { stopTick(); msg('Library scanner gagal dimuat (jaringan memblokir cdn.jsdelivr.net / unpkg.com). Coba jaringan lain atau muat ulang.'); });
-} else startPhoto();
+}  // mode foto dijalankan di akhir script (setelah semua variabel siap)
 
 /* ===================== MODE FOTO ASSET (?mode=photo) =====================
- * Kamera live → Ambil Foto → foto dikirim ke tab form (postMessage) → tab ditutup. */
-let pStream = null, pFacing = 'environment';
+ * Kamera dinyalakan dengan cara yang SAMA seperti Scan QR (library html5-qrcode, sudah terbukti
+ * cepat di HP lapangan). Ambil Foto = mengambil gambar dari video kamera tersebut.
+ * Foto dikirim ke tab form (postMessage). Bisa ambil sampai 3 foto sekali buka.            */
+let pq = null, pFacing = 'environment', pPaused = false;
 let pCount = Math.max(0, (parseInt(P.get('n') || '1', 10) || 1) - 1);   // foto yang sudah ada di form
 const P_MAX = 3;
-function stopPhoto() { if (pStream) { pStream.getTracks().forEach(t => t.stop()); pStream = null; } }
+let shotRetry = false;
+function setShot(t, retry) { const b = document.getElementById('pShot'); b.textContent = t; shotRetry = retry; }
+function updTitle() {
+  document.querySelector('header b').textContent = 'Foto Asset (' + Math.min(pCount + 1, P_MAX) + '/' + P_MAX + ')';
+}
+async function stopPhoto() { try { if (pq && pq.isScanning) await pq.stop(); } catch (e) {} }
+function pVideo() { return document.querySelector('#reader video'); }
+
 async function startPhoto() {
   updTitle();
   const nm = P.get('name') || '', fa = P.get('fa') || '', rc = P.get('rc') || '';
@@ -183,27 +194,27 @@ async function startPhoto() {
     document.getElementById('aName').textContent = nm || '-';
     document.getElementById('aCode').textContent = [fa, rc].filter(Boolean).join(' · ');
   }
-  document.getElementById('reader').hidden = true;
+  document.getElementById('reader').classList.add('photo');
   document.getElementById('qrBtns').hidden = true;
-  document.getElementById('photoBox').hidden = false;
   document.getElementById('photoBtns').hidden = false;
-  if (!window.opener) { msg('Buka halaman ini dari tombol Tambah foto di form.'); }
-  stopPhoto();
+  if (!window.opener) msg('Buka halaman ini dari tombol Tambah foto di form.');
   setShot('Ambil Foto', false);
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { camError({ name: 'NoMedia' }); setShot('Coba lagi', true); return; }
-  const tries = [{ video: { facingMode: { ideal: pFacing } } }, { video: true }];
+  pPaused = false;
+  await stopPhoto();
+  startTick('Memuat kamera');
+  try { await loadQrLib(); } catch (e) { stopTick(); msg('Library kamera gagal dimuat. Periksa koneksi lalu tekan Coba lagi.'); setShot('Coba lagi', true); return; }
+  pq = pq || new Html5Qrcode('reader', { verbose: false });
+  startTick('Menunggu kamera menyala');
+  const order = [{ facingMode: pFacing }, { facingMode: pFacing === 'environment' ? 'user' : 'environment' }];
   let last = null;
-  startTick('Mengaktifkan kamera');
-  for (const c of tries) {
+  for (const cfg of order) {
     try {
-      const st = await navigator.mediaDevices.getUserMedia(c);   // tunggu sampai kamera siap (tanpa diputus)
-      pStream = st;
-      const v = document.getElementById('pv');
-      v.muted = true; v.setAttribute('playsinline', ''); v.srcObject = st;
-      try { v.play(); } catch (e) {}
-      await waitFrames(v);
+      await stopPhoto();
+      await pq.start(cfg, { fps: 2 }, () => {}, () => {});       // decode diabaikan – hanya butuh video
       stopTick();
       msg('Arahkan kamera ke asset, lalu tekan Ambil Foto.');
+      // naikkan resolusi bila didukung (tidak ditunggu, tidak mengganggu bila gagal)
+      try { pq.applyVideoConstraints({ width: { ideal: 1280 }, height: { ideal: 960 } }).catch(() => {}); } catch (e) {}
       return;
     } catch (e) { last = e; if (/NotAllowed|Permission/i.test(String(e && (e.name || e)))) break; }
   }
@@ -211,41 +222,25 @@ async function startPhoto() {
   camError(last);
   setShot('Coba lagi', true);
 }
-/* tunggu sampai video menampilkan gambar (tanpa batas waktu) */
-function waitFrames(v) {
-  return new Promise(res => {
-    (function chk() {
-      if (v.videoWidth > 0 && v.readyState >= 2) return res(true);
-      try { if (v.paused) v.play(); } catch (e) {}
-      setTimeout(chk, 150);
-    })();
-  });
-}
-let shotRetry = false;
-function setShot(t, retry) { const b = document.getElementById('pShot'); b.textContent = t; shotRetry = retry; }
-function updTitle() {
-  document.querySelector('header b').textContent = 'Foto Asset (' + Math.min(pCount + 1, P_MAX) + '/' + P_MAX + ')';
-}
 function snap(v, max, q) {
   const s = Math.min(1, max / Math.max(v.videoWidth, v.videoHeight));
   const c = document.createElement('canvas'); c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s);
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', q).split(',')[1];
 }
-document.getElementById('pShot').onclick = () => {
+document.getElementById('pShot').onclick = async () => {
   if (shotRetry) { startPhoto(); return; }
-  const v = document.getElementById('pv');
-  if (!pStream || !v.videoWidth) return;
-  const full = snap(v, 1280, 0.75), thumb = snap(v, 360, 0.7);
+  const v = pVideo();
+  if (!v || !v.videoWidth) return;
+  const full = snap(v, 1280, 0.8), thumb = snap(v, 360, 0.7);
   try { navigator.vibrate && navigator.vibrate(80); } catch (e) {}
   if (!window.opener) { msg('Foto tidak bisa dikirim: buka halaman ini dari tombol Tambah foto di form.'); return; }
   try { window.opener.postMessage({ type: 'inv-photo', full: full, thumb: thumb }, '*'); } catch (e) {}
   pCount++;
-  // efek kilat singkat sebagai tanda foto diambil
-  v.style.opacity = '0.2'; setTimeout(() => { v.style.opacity = '1'; }, 120);
+  v.style.opacity = '0.2'; setTimeout(() => { v.style.opacity = '1'; }, 120);   // efek kilat
   if (pCount >= P_MAX) {
     msg('<span class="ok">' + P_MAX + ' foto terkirim ke form.</span>');
-    stopPhoto(); setTimeout(() => window.close(), 400);
+    pPaused = true; await stopPhoto(); setTimeout(() => window.close(), 400);
     return;
   }
   updTitle();
@@ -253,21 +248,16 @@ document.getElementById('pShot').onclick = () => {
   msg('<span class="ok">Foto ' + pCount + ' terkirim.</span> Ambil foto berikutnya atau tekan Selesai.');
 };
 document.getElementById('pSwitch').onclick = () => { pFacing = pFacing === 'environment' ? 'user' : 'environment'; startPhoto(); };
-document.getElementById('pBack').onclick = () => { stopPhoto(); back(); };
+document.getElementById('pBack').onclick = async () => { pPaused = true; await stopPhoto(); back(); };
 document.addEventListener('visibilitychange', () => {
   if (MODE !== 'photo') return;
-  if (document.hidden) stopPhoto(); else if (!pStream) startPhoto();
+  if (document.hidden) stopPhoto();
+  else if (!pPaused && pq && !pq.isScanning) startPhoto();
 });
 window.addEventListener('pagehide', stopPhoto);
 
-document.getElementById('btnSwitch').onclick = async () => {
-  if (typeof Html5Qrcode === 'undefined') return;
-  if (!cams.length) { try { cams = await withTimeout(Html5Qrcode.getCameras(), 6000); } catch (e) { cams = []; } }
-  if (!cams.length) { msg('Daftar kamera tidak tersedia di perangkat ini.'); return; }
-  camIdx = (camIdx + 1) % cams.length;
-  msg('Mengganti kamera…');
-  tryStart(cams[camIdx].id).catch(camError);
-};
+/* jalankan mode foto SETELAH semua deklarasi di atas siap */
+if (MODE === 'photo') startPhoto();
 </script>
 </body>
 </html>
