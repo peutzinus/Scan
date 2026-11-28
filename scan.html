@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Scan QR Asset</title>
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<link rel="preconnect" href="https://unpkg.com">
 <style>
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;min-height:100dvh;background:#0B1310;color:#F3F4F1;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column}
@@ -134,18 +134,28 @@ function camError(e) {
 }
 
 const MODE = P.get('mode') === 'photo' ? 'photo' : 'qr';
+/* library QR hanya dimuat untuk mode scan QR – mode foto langsung buka kamera (lebih cepat) */
+function loadQrLib() {
+  return new Promise((res, rej) => {
+    if (typeof Html5Qrcode !== 'undefined') return res();
+    const s = document.createElement('script');
+    s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+    s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+}
 if (MODE === 'qr') {
-  if (typeof Html5Qrcode === 'undefined') msg('Library scanner gagal dimuat. Periksa koneksi internet lalu muat ulang.');
-  else startAuto();
+  loadQrLib().then(startAuto, () => msg('Library scanner gagal dimuat. Periksa koneksi internet lalu muat ulang.'));
 } else startPhoto();
 
 /* ===================== MODE FOTO ASSET (?mode=photo) =====================
  * Kamera live → Ambil Foto → foto dikirim ke tab form (postMessage) → tab ditutup. */
 let pStream = null, pFacing = 'environment';
+let pCount = Math.max(0, (parseInt(P.get('n') || '1', 10) || 1) - 1);   // foto yang sudah ada di form
+const P_MAX = 3;
 function stopPhoto() { if (pStream) { pStream.getTracks().forEach(t => t.stop()); pStream = null; } }
 async function startPhoto() {
-  const nPh = P.get('n');
-  document.querySelector('header b').textContent = 'Foto Asset' + (nPh ? ' (' + nPh + '/3)' : '');
+  updTitle();
   const nm = P.get('name') || '', fa = P.get('fa') || '', rc = P.get('rc') || '';
   if (nm || fa || rc) {
     document.getElementById('assetInfo').hidden = false;
@@ -208,6 +218,9 @@ function waitFrames(v, ms) {
 }
 let shotRetry = false;
 function setShot(t, retry) { const b = document.getElementById('pShot'); b.textContent = t; shotRetry = retry; }
+function updTitle() {
+  document.querySelector('header b').textContent = 'Foto Asset (' + Math.min(pCount + 1, P_MAX) + '/' + P_MAX + ')';
+}
 function snap(v, max, q) {
   const s = Math.min(1, max / Math.max(v.videoWidth, v.videoHeight));
   const c = document.createElement('canvas'); c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s);
@@ -220,11 +233,19 @@ document.getElementById('pShot').onclick = () => {
   if (!pStream || !v.videoWidth) return;
   const full = snap(v, 1280, 0.75), thumb = snap(v, 360, 0.7);
   try { navigator.vibrate && navigator.vibrate(80); } catch (e) {}
-  if (window.opener) {
-    try { window.opener.postMessage({ type: 'inv-photo', full: full, thumb: thumb }, '*'); } catch (e) {}
-    msg('<span class="ok">Foto terkirim ke form.</span>');
-    stopPhoto(); setTimeout(() => window.close(), 300);
-  } else msg('Foto tidak bisa dikirim: buka halaman ini dari tombol Tambah foto di form.');
+  if (!window.opener) { msg('Foto tidak bisa dikirim: buka halaman ini dari tombol Tambah foto di form.'); return; }
+  try { window.opener.postMessage({ type: 'inv-photo', full: full, thumb: thumb }, '*'); } catch (e) {}
+  pCount++;
+  // efek kilat singkat sebagai tanda foto diambil
+  v.style.opacity = '0.2'; setTimeout(() => { v.style.opacity = '1'; }, 120);
+  if (pCount >= P_MAX) {
+    msg('<span class="ok">' + P_MAX + ' foto terkirim ke form.</span>');
+    stopPhoto(); setTimeout(() => window.close(), 400);
+    return;
+  }
+  updTitle();
+  document.getElementById('pBack').textContent = 'Selesai';
+  msg('<span class="ok">Foto ' + pCount + ' terkirim.</span> Ambil foto berikutnya atau tekan Selesai.');
 };
 document.getElementById('pSwitch').onclick = () => { pFacing = pFacing === 'environment' ? 'user' : 'environment'; startPhoto(); };
 document.getElementById('pBack').onclick = () => { stopPhoto(); back(); };
